@@ -5,7 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_name: str = "tokenguard-gateway"
-    app_version: str = "0.2.0"
+    app_version: str = "0.3.0"
     environment: str = "development"
     require_auth: bool = True
     gateway_api_keys: str = "tg-dev-local"
@@ -14,6 +14,23 @@ class Settings(BaseSettings):
     default_tpm_limit: int = 4000
     key_tpm_limits: str = ""
     redis_url: str = "redis://localhost:6379/0"
+
+    provider_order: str = "groq,gemini,ollama"
+    provider_timeout_sec: float = 20.0
+    cooldown_seconds: int = 30
+    enable_stub_fallback: bool = False
+
+    groq_api_key: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_model: str = ""
+
+    gemini_api_key: str = ""
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    gemini_model: str = ""
+
+    ollama_enabled: bool = False
+    ollama_base_url: str = "http://localhost:11434/v1"
+    ollama_model: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -24,6 +41,10 @@ class Settings(BaseSettings):
     @property
     def allowed_keys(self) -> list[str]:
         return [k.strip() for k in self.gateway_api_keys.split(",") if k.strip()]
+
+    @property
+    def ordered_provider_names(self) -> list[str]:
+        return [p.strip().lower() for p in self.provider_order.split(",") if p.strip()]
 
     @property
     def key_limits_map(self) -> dict[str, int]:

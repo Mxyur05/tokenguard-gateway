@@ -59,7 +59,7 @@ def _ok_json(model: str, content: str, prompt: int = 10, completion: int = 5) ->
 
 
 def _with_overrides(router: ProviderRouter, tpm: int = 1000) -> TestClient:
-    settings = Settings(gateway_api_keys="tg-dev-local", default_tpm_limit=tpm)
+    settings = Settings(gateway_api_keys="tg-dev-local", default_tpm_limit=tpm, enable_stub_fallback=False)
     limiter = InMemoryTokenBucketLimiter(clock=FakeClock())
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_limiter] = lambda: limiter
