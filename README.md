@@ -1,6 +1,11 @@
+
+
+https://github.com/user-attachments/assets/682bfcce-2dfd-48ea-982d-ae7260559075
+
 # tokenguard-gateway
 
 OpenAI-compatible LLM gateway built with FastAPI and Pydantic v2. Centralises virtual API key auth, reserve-and-refund token-bucket rate limiting, provider cooldown failover (Groq -> Gemini -> Ollama), and privacy-safe OpenTelemetry GenAI tracing across AI applications.
+![tokenguard-gateway v0.5.0 demo](assets/tokenguard-demo.gif)
 
 ## Status
 
