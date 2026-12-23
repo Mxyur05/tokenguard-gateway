@@ -4,4 +4,6 @@ pydantic>=2.7
 pydantic-settings>=2.3
 httpx>=0.27
 redis>=5.2
+opentelemetry-api>=1.44.0
+opentelemetry-sdk
 pytest>=8.0

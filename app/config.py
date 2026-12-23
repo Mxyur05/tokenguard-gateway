@@ -5,7 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_name: str = "tokenguard-gateway"
-    app_version: str = "0.3.0"
+    app_version: str = "0.4.0"
     environment: str = "development"
     require_auth: bool = True
     gateway_api_keys: str = "tg-dev-local"
@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     ollama_enabled: bool = False
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str = ""
+
+    otel_enabled: bool = True
+    otel_service_name: str = "tokenguard-gateway"
+    otel_exporter: Literal["none", "console", "memory"] = "none"
 
     model_config = SettingsConfigDict(
         env_file=".env",

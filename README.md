@@ -5,10 +5,10 @@ OpenAI-compatible LLM gateway built with FastAPI and Pydantic v2. Centralises vi
 ## Status
 
 - [x] **Update 1:** FastAPI scaffold, Pydantic v2 `/v1/chat/completions` contract, timing-safe Bearer auth, stub response, `pytest` smoke suite
-- [x] **Update 2:** Reserve-and-refund TPM token bucket (`app/limiter.py` with in-memory mode + atomic Redis Lua scripts), `GET /v1/rate-limit`, `429 Retry-After` headers, and unit/API tests
+- [x] **Update 2:** Reserve-and-refund TPM token bucket (`app/limiter.py` with in-memory mode + atomic Redis Lua scripts), `GET /v1/rate-limit`, `429 Retry-After` headers
 - [x] **Update 3:** Async `httpx` router (`app/router.py`, Groq -> Gemini -> Ollama) with per-provider cooldown circuit-breaking, `Retry-After` respect, `GET /v1/providers`, and gateway headers
-- [ ] **Update 4:** OpenTelemetry GenAI tracing (`app/telemetry.py`)
-- [ ] **Update 5:** Additional failure/edge-case tests and full architecture documentation
+- [x] **Update 4:** OpenTelemetry GenAI tracing (`app/telemetry.py`) with `X-Trace-Id`, privacy-safe span attributes, and `GET /v1/telemetry/status`
+- [ ] **Update 5:** Full architecture diagram, client integration examples, and final edge-case tests
 
 ## Quickstart (PowerShell, Python 3.10+)
 
