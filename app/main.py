@@ -1,7 +1,8 @@
 import hashlib
 import hmac
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Optional
+from typing import AsyncIterator, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
 
@@ -12,6 +13,12 @@ from app.limiter import (
     create_limiter,
     estimate_input_tokens,
 )
+from app.router import (
+    AllProvidersFailedError,
+    ProviderRouter,
+    UpstreamClientError,
+    build_providers_from_settings,
+)
 from app.schemas import (
     ChatCompletionChoice,
     ChatCompletionRequest,
@@ -20,18 +27,33 @@ from app.schemas import (
     UsageInfo,
 )
 
+_limiter_instance: Optional[TokenBucketLimiter] = None
+_limiter_backend_key: Optional[tuple[str, str]] = None
+_router_instance: Optional[ProviderRouter] = None
+_router_config_key: Optional[tuple[object, ...]] = None
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    try:
+        yield
+    finally:
+        if _router_instance is not None:
+            await _router_instance.close()
+        if _limiter_instance is not None and hasattr(_limiter_instance, "close"):
+            await _limiter_instance.close()
+
+
 app = FastAPI(
     title="TokenGuard Gateway",
     description=(
         "OpenAI-compatible LLM gateway with virtual API key auth, "
-        "reserve-and-refund token-bucket rate limiting, failover routing, "
+        "reserve-and-refund token-bucket rate limiting, cooldown failover routing, "
         "and OpenTelemetry tracing."
     ),
-    version="0.2.0",
+    version="0.3.0",
+    lifespan=lifespan,
 )
-
-_limiter_instance: Optional[TokenBucketLimiter] = None
-_limiter_backend_key: Optional[tuple[str, str]] = None
 
 
 @dataclass(frozen=True)
@@ -47,6 +69,32 @@ def get_limiter(settings: Settings = Depends(get_settings)) -> TokenBucketLimite
         _limiter_instance = create_limiter(settings)
         _limiter_backend_key = key
     return _limiter_instance
+
+
+def get_router(settings: Settings = Depends(get_settings)) -> ProviderRouter:
+    global _router_instance, _router_config_key
+    key = (
+        settings.provider_order,
+        settings.provider_timeout_sec,
+        settings.cooldown_seconds,
+        settings.groq_base_url,
+        settings.groq_api_key,
+        settings.groq_model,
+        settings.gemini_base_url,
+        settings.gemini_api_key,
+        settings.gemini_model,
+        settings.ollama_enabled,
+        settings.ollama_base_url,
+        settings.ollama_model,
+    )
+    if _router_instance is None or _router_config_key != key:
+        _router_instance = ProviderRouter(
+            providers=build_providers_from_settings(settings),
+            timeout_sec=settings.provider_timeout_sec,
+            cooldown_sec=settings.cooldown_seconds,
+        )
+        _router_config_key = key
+    return _router_instance
 
 
 def verify_api_key(
@@ -77,7 +125,6 @@ def verify_api_key(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Hash caller ID so raw API keys never leak into headers, logs, or Redis keys.
     caller_id = hashlib.sha256(token_bytes).hexdigest()[:12]
     return CallerContext(
         caller_id=caller_id,
@@ -104,12 +151,22 @@ async def rate_limit_status(
     return await limiter.status(caller.caller_id, caller.tpm_limit)
 
 
+@app.get("/v1/providers")
+async def provider_status(
+    _: CallerContext = Depends(verify_api_key),
+    router: ProviderRouter = Depends(get_router),
+) -> dict[str, object]:
+    return {"providers": router.status()}
+
+
 @app.post("/v1/chat/completions", response_model=ChatCompletionResponse)
 async def chat_completions(
     payload: ChatCompletionRequest,
     response: Response,
     caller: CallerContext = Depends(verify_api_key),
     limiter: TokenBucketLimiter = Depends(get_limiter),
+    router: ProviderRouter = Depends(get_router),
+    settings: Settings = Depends(get_settings),
 ) -> ChatCompletionResponse:
     if payload.stream:
         raise HTTPException(
@@ -148,42 +205,101 @@ async def chat_completions(
         ) from exc
 
     try:
-        # Update 2 still uses the stub responder; Update 3 swaps in Groq -> Gemini -> Ollama.
-        last_user_msg = next(
-            (m.content for m in reversed(payload.messages) if m.role == "user"),
-            payload.messages[-1].content,
-        )
-        reply_text = (
-            f"[stub] TokenGuard received your request for model='{payload.model}': "
-            f"{last_user_msg[:120]}"
-        )
-        prompt_tokens = estimated_input
-        completion_tokens = max(1, (len(reply_text) + 3) // 4)
-        total_tokens = prompt_tokens + completion_tokens
-        remaining_after = await limiter.settle(reservation, total_tokens)
+        if not router.has_configured_providers():
+            if not settings.enable_stub_fallback:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={
+                        "error": {
+                            "type": "no_providers_configured",
+                            "message": (
+                                "No LLM providers are configured. Set API key + model in .env, "
+                                "enable Ollama, or set ENABLE_STUB_FALLBACK=true for local smoke tests."
+                            ),
+                        }
+                    },
+                )
+            last_user_msg = next(
+                (m.content for m in reversed(payload.messages) if m.role == "user"),
+                payload.messages[-1].content,
+            )
+            reply_text = (
+                f"[stub] TokenGuard received your request for model='{payload.model}': "
+                f"{last_user_msg[:120]}"
+            )
+            completion_tokens = max(1, (len(reply_text) + 3) // 4)
+            completion = ChatCompletionResponse(
+                model=payload.model,
+                choices=[
+                    ChatCompletionChoice(
+                        message=ChatMessage(role="assistant", content=reply_text),
+                        finish_reason="stop",
+                    )
+                ],
+                usage=UsageInfo(
+                    prompt_tokens=estimated_input,
+                    completion_tokens=completion_tokens,
+                    total_tokens=estimated_input + completion_tokens,
+                ),
+            )
+            served_provider = "stub"
+            served_model = payload.model
+            fallback_attempted = False
+            attempts_header = "stub:200"
+        else:
+            result = await router.complete(payload)
+            completion = result.response
+            served_provider = result.provider
+            served_model = result.model
+            fallback_attempted = result.fallback_attempted
+            attempts_header = result.attempts_header
+
+        remaining_after = await limiter.settle(reservation, completion.usage.total_tokens)
+    except UpstreamClientError as exc:
+        await limiter.settle(reservation, 0)
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={
+                "error": {
+                    "type": "upstream_client_error",
+                    "provider": exc.provider,
+                    "message": exc.message,
+                }
+            },
+            headers={
+                "X-Gateway-Provider": exc.provider,
+                "X-Gateway-Attempts": f"{exc.provider}:{exc.status_code}",
+            },
+        ) from exc
+    except AllProvidersFailedError as exc:
+        await limiter.settle(reservation, 0)
+        headers = {
+            "X-Fallback-Attempted": "true" if len(exc.attempts) > 1 else "false",
+            "X-Gateway-Attempts": "->".join(a.as_token() for a in exc.attempts),
+        }
+        if exc.retry_after_sec is not None:
+            headers["Retry-After"] = str(exc.retry_after_sec)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error": {
+                    "type": "upstream_unavailable",
+                    "message": str(exc),
+                    "attempts": [a.as_dict() for a in exc.attempts],
+                }
+            },
+            headers=headers,
+        ) from exc
     except Exception:
         await limiter.settle(reservation, 0)
         raise
 
-    response.headers["X-Gateway-Provider"] = "stub"
-    response.headers["X-Gateway-Model"] = payload.model
+    response.headers["X-Gateway-Provider"] = served_provider
+    response.headers["X-Gateway-Model"] = served_model
     response.headers["X-Gateway-Caller"] = caller.caller_id
-    response.headers["X-Fallback-Attempted"] = "false"
+    response.headers["X-Fallback-Attempted"] = "true" if fallback_attempted else "false"
+    response.headers["X-Gateway-Attempts"] = attempts_header
     response.headers["X-RateLimit-Limit-Tokens"] = str(caller.tpm_limit)
     response.headers["X-RateLimit-Remaining-Tokens"] = str(remaining_after)
     response.headers["X-RateLimit-Backend"] = reservation.backend
-
-    return ChatCompletionResponse(
-        model=payload.model,
-        choices=[
-            ChatCompletionChoice(
-                message=ChatMessage(role="assistant", content=reply_text),
-                finish_reason="stop",
-            )
-        ],
-        usage=UsageInfo(
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
-        ),
-    )
+    return completion

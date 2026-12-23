@@ -147,7 +147,7 @@ def test_redis_limiter_wrapper_contract() -> None:
 
 
 def test_api_refunds_and_enforces_429_retry_after() -> None:
-    tight_settings = Settings(default_tpm_limit=600, gateway_api_keys="tg-dev-local")
+    tight_settings = Settings(default_tpm_limit=600, gateway_api_keys="tg-dev-local", enable_stub_fallback=True)
     tight_limiter = InMemoryTokenBucketLimiter(clock=FakeClock())
     app.dependency_overrides[get_settings] = lambda: tight_settings
     app.dependency_overrides[get_limiter] = lambda: tight_limiter
@@ -183,7 +183,7 @@ def test_api_refunds_and_enforces_429_retry_after() -> None:
 
 
 def test_api_stream_rejection_does_not_spend_tokens() -> None:
-    tight_settings = Settings(default_tpm_limit=600, gateway_api_keys="tg-dev-local")
+    tight_settings = Settings(default_tpm_limit=600, gateway_api_keys="tg-dev-local", enable_stub_fallback=True)
     tight_limiter = InMemoryTokenBucketLimiter(clock=FakeClock())
     app.dependency_overrides[get_settings] = lambda: tight_settings
     app.dependency_overrides[get_limiter] = lambda: tight_limiter

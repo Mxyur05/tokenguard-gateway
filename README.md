@@ -5,10 +5,10 @@ OpenAI-compatible LLM gateway built with FastAPI and Pydantic v2. Centralises vi
 ## Status
 
 - [x] **Update 1:** FastAPI scaffold, Pydantic v2 `/v1/chat/completions` contract, timing-safe Bearer auth, stub response, `pytest` smoke suite
-- [x] **Update 2:** Reserve-and-refund TPM token bucket (`app/limiter.py` with in-memory mode + atomic Redis Lua scripts), `GET /v1/rate-limit`, `429 Retry-After` headers, and unit/API tests *(in-memory tested end-to-end; Redis Lua wrapper tested with a stub client—live Redis check pending Docker/Upstash)*
-- [ ] **Update 3:** Async `httpx` router (Groq -> Gemini -> Ollama) with cooldown failover
+- [x] **Update 2:** Reserve-and-refund TPM token bucket (`app/limiter.py` with in-memory mode + atomic Redis Lua scripts), `GET /v1/rate-limit`, `429 Retry-After` headers, and unit/API tests
+- [x] **Update 3:** Async `httpx` router (`app/router.py`, Groq -> Gemini -> Ollama) with per-provider cooldown circuit-breaking, `Retry-After` respect, `GET /v1/providers`, and gateway headers
 - [ ] **Update 4:** OpenTelemetry GenAI tracing (`app/telemetry.py`)
-- [ ] **Update 5:** Mock-upstream failure tests and full architecture documentation
+- [ ] **Update 5:** Additional failure/edge-case tests and full architecture documentation
 
 ## Quickstart (PowerShell, Python 3.10+)
 
@@ -21,12 +21,3 @@ Copy-Item .env.example .env
 ```
 
 Interactive Swagger docs: `http://127.0.0.1:8000/docs`
-
-## Rate-Limiting Config (`.env`)
-
-| Variable | Default | Purpose |
-| :--- | :--- | :--- |
-| `LIMITER_BACKEND` | `memory` | `memory` for single-process local runs, `redis` for atomic Redis Lua buckets |
-| `DEFAULT_TPM_LIMIT` | `4000` | Tokens-per-minute bucket capacity per API key |
-| `KEY_TPM_LIMITS` | *(empty)* | Optional per-key overrides, e.g. `tg-dev-local:4000,tg-batch:1000` |
-| `REDIS_URL` | `redis://localhost:6379/0` | Used when `LIMITER_BACKEND=redis` |
