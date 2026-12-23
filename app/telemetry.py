@@ -71,7 +71,7 @@ class GatewayTelemetry:
         *,
         enabled: bool = True,
         service_name: str = "tokenguard-gateway",
-        service_version: str = "0.4.0",
+        service_version: str = "0.5.0",
         exporter: str = "none",
     ) -> None:
         self.enabled = bool(enabled and exporter != "none")

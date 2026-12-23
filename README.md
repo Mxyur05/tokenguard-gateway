@@ -9,6 +9,7 @@ OpenAI-compatible LLM gateway built with FastAPI and Pydantic v2. Centralises vi
 - [x] **Update 3:** Async `httpx` router (`app/router.py`, Groq -> Gemini -> Ollama) with per-provider cooldown circuit-breaking, `Retry-After` respect, `GET /v1/providers`, and gateway headers
 - [x] **Update 4:** OpenTelemetry GenAI tracing (`app/telemetry.py`) with `X-Trace-Id`, privacy-safe span attributes, and `GET /v1/telemetry/status`
 - [x] **Update 5:** Edge-case test suite (`tests/test_edge_cases.py`), Mermaid architecture diagram, client integration snippets, and documented v1 limitations
+- [x] **Update 6 (`0.5.0`):** Root `GET /` metadata route, thinking-model `reasoning_effort` passthrough + `OLLAMA_REASONING_EFFORT` default, `message.reasoning` capture, and `tests/test_thinking_and_root.py`
 
 ## Architecture
 
@@ -34,9 +35,9 @@ flowchart TD
 | File | Responsibility |
 | --- | --- |
 | `app/config.py` | Pydantic Settings loader (`.env`), virtual keys, per-key TPM limits, provider and OTel config |
-| `app/schemas.py` | OpenAI-compatible request/response Pydantic v2 models |
+| `app/schemas.py` | OpenAI-compatible request/response Pydantic v2 models (including optional `reasoning_effort` and `message.reasoning`) |
 | `app/limiter.py` | Reserve-and-refund TPM token bucket (in-memory + atomic Redis Lua script backends) |
-| `app/router.py` | Async `httpx` failover router with per-provider cooldowns and `Retry-After` parsing |
+| `app/router.py` | Async `httpx` failover router with per-provider cooldowns, `Retry-After` parsing, and reasoning passthrough |
 | `app/telemetry.py` | Isolated OpenTelemetry `TracerProvider` emitting `gen_ai.*` and `tokenguard.*` spans |
 | `app/main.py` | FastAPI endpoints, timing-safe auth, response headers, and lifespan cleanup |
 
@@ -44,6 +45,7 @@ flowchart TD
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
+| `GET` | `/` | No | Service metadata card and endpoint directory |
 | `GET` | `/health` | No | Service health, version, active limiter backend, and OTel exporter |
 | `POST` | `/v1/chat/completions` | Bearer | Rate-limited, traced, failover-routed chat completions |
 | `GET` | `/v1/rate-limit` | Bearer | Current caller token-bucket state |
@@ -75,9 +77,10 @@ flowchart TD
 | `KEY_TPM_LIMITS` | _(empty)_ | Optional overrides: `key1:1200,key2:8000` |
 | `REDIS_URL` | `redis://localhost:6379/0` | Used when `LIMITER_BACKEND=redis` |
 | `PROVIDER_ORDER` | `groq,gemini,ollama` | Default failover order when `model` is omitted or `"auto"` |
-| `PROVIDER_TIMEOUT_SEC` | `20` | Per-provider HTTP timeout in seconds |
+| `PROVIDER_TIMEOUT_SEC` | `20` | Per-provider HTTP timeout in seconds (raise to `60` for local 3–4B Ollama cold loads) |
 | `COOLDOWN_SECONDS` | `30` | Default circuit-breaker cooldown (capped `Retry-After` overrides on `429`) |
 | `ENABLE_STUB_FALLBACK` | `true` (`.env.example`) / `false` (code) | Returns `[stub]` replies only when zero providers are configured |
+| `OLLAMA_REASONING_EFFORT` | `none` (`.env.example`) / _(empty)_ (code) | Default `reasoning_effort` forwarded to Ollama when callers omit it (prevents empty `content` on thinking models like `qwen3.5:4b`) |
 | `OTEL_ENABLED` | `true` | Enable or disable OpenTelemetry span recording |
 | `OTEL_EXPORTER` | `console` (`.env.example`) / `none` (code) | `console`, `memory`, or `none` |
 
@@ -91,7 +94,7 @@ Copy-Item .env.example .env
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
 
-Interactive Swagger docs: `http://127.0.0.1:8000/docs`
+Interactive Swagger docs: `http://127.0.0.1:8000/docs` (click **Try it out** and enter `Bearer tg-dev-local` in the `authorization` field).
 
 ## Client Integration
 
@@ -122,10 +125,10 @@ $Headers = @{ Authorization = "Bearer tg-dev-local" }
 $Body = @{
     model = "auto"
     messages = @(@{ role = "user"; content = "Hello TokenGuard" })
-    max_tokens = 64
+    max_tokens = 128
 } | ConvertTo-Json -Depth 4
 
-$Res = Invoke-WebRequest -Method Post -Uri "http://127.0.0.1:8000/v1/chat/completions" `
+$Res = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "http://127.0.0.1:8000/v1/chat/completions" `
     -Headers $Headers -ContentType "application/json" -Body $Body
 $Res.Headers["X-Gateway-Provider"], $Res.Headers["X-Gateway-Attempts"], $Res.Headers["X-Trace-Id"]
 $Res.Content
@@ -136,5 +139,5 @@ $Res.Content
 - **Non-streaming only:** `stream=true` is rejected with `400` without consuming tokens.
 - **Heuristic pre-reservation:** Input tokens are estimated using a lightweight character heuristic before calling upstream providers, then reconciled on `settle()`.
 - **Local cooldown state:** Provider cooldown timestamps live in-process inside `ProviderRouter`; horizontal multi-worker deployments would share state via Redis.
-- **No OTLP exporter yet:** Tracing currently supports `console`, `memory`, and `none` exporters (privacy-safe: raw API keys and prompt/completion text are never recorded).
+- **No OTLP exporter yet:** Tracing currently supports `console`, `memory`, and `none` exporters (privacy-safe: raw API keys, prompts, completions, and reasoning text are never recorded).
 - **TestClient warning:** `fastapi.testclient` currently prints a `StarletteDeprecationWarning` regarding `httpx` vs `httpx2`.

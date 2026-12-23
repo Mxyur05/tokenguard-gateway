@@ -25,6 +25,7 @@ class ProviderConfig:
     model: str
     requires_auth: bool = True
     enabled: bool = True
+    reasoning_effort: str = ""
 
     @property
     def is_configured(self) -> bool:
@@ -111,6 +112,7 @@ def build_providers_from_settings(settings: Settings) -> list[ProviderConfig]:
             model=settings.ollama_model,
             requires_auth=False,
             enabled=settings.ollama_enabled,
+            reasoning_effort=settings.ollama_reasoning_effort,
         ),
     }
     ordered: list[ProviderConfig] = []
@@ -208,6 +210,7 @@ class ProviderRouter:
                     "configured": p.is_configured,
                     "has_api_key": bool(p.api_key.strip()) if p.requires_auth else None,
                     "model": p.model or None,
+                    "reasoning_effort": p.reasoning_effort.strip() or None,
                     "in_cooldown": rem > 0,
                     "cooldown_remaining_sec": rem,
                 }
@@ -227,7 +230,22 @@ class ProviderRouter:
         if not isinstance(choice0, dict):
             raise ValueError("First choice must be an object.")
         msg = choice0.get("message")
-        if not isinstance(msg, dict) or not isinstance(msg.get("content"), str):
+        if not isinstance(msg, dict):
+            raise ValueError("Choice message must be an object.")
+
+        raw_reasoning = msg.get("reasoning")
+        if not isinstance(raw_reasoning, str):
+            raw_reasoning = msg.get("reasoning_content")
+        reasoning = (
+            raw_reasoning if isinstance(raw_reasoning, str) and raw_reasoning else None
+        )
+
+        raw_content = msg.get("content")
+        if raw_content is None and reasoning is not None:
+            content = ""
+        elif isinstance(raw_content, str):
+            content = raw_content
+        else:
             raise ValueError("Choice message missing string content.")
 
         raw_reason = choice0.get("finish_reason")
@@ -241,7 +259,7 @@ class ProviderRouter:
         if prompt_tok is None:
             prompt_tok = estimate_input_tokens(payload.messages)
         if completion_tok is None:
-            completion_tok = max(1, (len(msg["content"]) + 3) // 4)
+            completion_tok = max(1, (len(content) + len(reasoning or "") + 3) // 4)
         if total_tok is None or total_tok == 0:
             total_tok = prompt_tok + completion_tok
 
@@ -264,7 +282,11 @@ class ProviderRouter:
             model=served_model,
             choices=[
                 ChatCompletionChoice(
-                    message=ChatMessage(role="assistant", content=msg["content"]),
+                    message=ChatMessage(
+                        role="assistant",
+                        content=content,
+                        reasoning=reasoning,
+                    ),
                     finish_reason=finish_reason,
                 )
             ],
@@ -282,8 +304,11 @@ class ProviderRouter:
 
         client = self._get_client()
         attempts: list[ProviderAttempt] = []
-        body_base = {
-            "messages": [m.model_dump(exclude_none=True) for m in payload.messages],
+        body_base: dict[str, Any] = {
+            "messages": [
+                m.model_dump(exclude={"reasoning"}, exclude_none=True)
+                for m in payload.messages
+            ],
             "temperature": payload.temperature,
             "max_tokens": payload.max_tokens,
             "stream": False,
@@ -307,6 +332,9 @@ class ProviderRouter:
             if provider.api_key.strip():
                 headers["Authorization"] = f"Bearer {provider.api_key.strip()}"
             req_body = {"model": provider.model, **body_base}
+            effort = (payload.reasoning_effort or provider.reasoning_effort).strip()
+            if effort:
+                req_body["reasoning_effort"] = effort
 
             try:
                 resp = await client.post(

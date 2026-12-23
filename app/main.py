@@ -70,7 +70,7 @@ app = FastAPI(
         "reserve-and-refund token-bucket rate limiting, cooldown failover routing, "
         "and OpenTelemetry GenAI tracing."
     ),
-    version="0.4.0",
+    version="0.5.0",
     lifespan=lifespan,
 )
 
@@ -105,6 +105,7 @@ def get_router(settings: Settings = Depends(get_settings)) -> ProviderRouter:
         settings.ollama_enabled,
         settings.ollama_base_url,
         settings.ollama_model,
+        settings.ollama_reasoning_effort,
     )
     if _router_instance is None or _router_config_key != key:
         _router_instance = ProviderRouter(
@@ -170,6 +171,24 @@ def verify_api_key(
         caller_id=caller_id,
         tpm_limit=settings.tpm_limit_for_key(matched_key),
     )
+
+
+@app.get("/")
+async def root(settings: Settings = Depends(get_settings)) -> dict[str, object]:
+    return {
+        "service": settings.app_name,
+        "version": settings.app_version,
+        "status": "ok",
+        "endpoints": {
+            "health": "/health",
+            "docs": "/docs",
+            "redoc": "/redoc",
+            "chat_completions": "/v1/chat/completions",
+            "rate_limit": "/v1/rate-limit",
+            "providers": "/v1/providers",
+            "telemetry_status": "/v1/telemetry/status",
+        },
+    }
 
 
 @app.get("/health")
